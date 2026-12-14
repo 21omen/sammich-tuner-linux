@@ -326,6 +326,22 @@ def launcher_end(line, seen_output):
     text = line[len("[launcher] "):].strip()
     c = re.search(r"\b(0x[0-9A-Fa-f]{8})\b", text) or re.search(r"\bexit (\d+)\b", text)
     return (c.group(1) if c else "crash", text)
+
+def read_launcher_tail(path, want=2, first=4_000_000, cap=256_000_000):
+    """The last part of launcher.log, grown until it holds `want` session starts. A long session alone
+    can write more than the 4 MB read before, which hid every session (the start line fell outside)."""
+    try:
+        size = os.path.getsize(path)
+        n = first
+        while True:
+            with open(path, "rb") as f:
+                f.seek(max(0, size - n))
+                data = f.read()
+            if n >= size or n >= cap or len(re.findall(rb"^\[launcher\] [^\n]* \xe2\x80\xa2 ", data, re.M)) >= want:
+                return data.decode("utf-8", errors="replace")
+            n *= 2
+    except OSError:
+        return None
 # ================================================================ end of fix
 '''
 
@@ -464,6 +480,8 @@ PATCHES = [
      '        if p == "/api/prefs":\n            with _PREFS_LOCK:   # concurrent posts from the page used to overwrite each other\n                pr = prefs()\n                for k in ("tutorial_seen", "online_notes", "launch_prompt", "close_prompt", "auto_update_check"):\n                    if k in body:\n                        pr[k] = bool(body[k])\n                if re.match(r"^\\d+(\\.\\d+){1,3}$", str(body.get("last_seen_version", ""))):\n                    pr["last_seen_version"] = body["last_seen_version"]\n                if body.get("tab_seen") in ("tune", "live", "problems", "logs", "launcher", "nvidia", "stable", "backups"):\n                    pr["tabs_seen"] = sorted(set(pr.get("tabs_seen") or []) | {body["tab_seen"]})\n                if body.get("tabs_reset"):\n                    pr["tabs_seen"] = []\n                if body.get("clear_whatsnew_test"):\n                    pr.pop("whatsnew_test", None)\n                save_prefs(pr)\n                return self.send(200, \'{"ok":true}\')\n'),
     ("Einstellungen: Sperre anlegen", 'def save_prefs(p):\n', '_PREFS_LOCK = threading.RLock()\n\ndef save_prefs(p):\n'),
     ("JSON: eigene Zwischendatei", '    tmp = path + ".tmp"\n', '    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"\n'),
+    ("Launcher-Log: ganze lange Sitzungen", 'log_text = read_tail(os.path.join(launcher_dir(), "logs", "launcher.log"))',
+     'log_text = read_launcher_tail(os.path.join(launcher_dir(), "logs", "launcher.log"))'),
 ]
 # Regex patches: the self-updater would replace the port with the Windows original, so it is switched off.
 RX_PATCHES = [
