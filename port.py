@@ -308,6 +308,27 @@ def _lx_make_shortcut():
 # ================================================================ end of Linux port layer
 '''
 
+FIX_LAYER = r'''
+# ================================================================ fix: crash diagnoses end a session too
+# The VODKA launcher closes a crashed session with its own diagnosis as the last [launcher] line
+# (e.g. "30-Second Hang Watchdog (0xC0000005): ..."), not with "Play ended with exit code".
+def launcher_end(line, seen_output):
+    """(exit, diagnosis) if this line closes a session, else None."""
+    if not line.startswith("[launcher] ") or " • " in line:
+        return None
+    if re.match(r"^\[launcher\] (?:\S.*? finished|Game stopped)$", line):
+        return (None, None)
+    m = re.match(r"^\[launcher\] .+? ended with exit code (.*)$", line)
+    if m:
+        return (m.group(1), None)
+    if not seen_output:          # notes before the game started (warnings, profile, bindings)
+        return None
+    text = line[len("[launcher] "):].strip()
+    c = re.search(r"\b(0x[0-9A-Fa-f]{8})\b", text) or re.search(r"\bexit (\d+)\b", text)
+    return (c.group(1) if c else "crash", text)
+# ================================================================ end of fix
+'''
+
 PATHS_OLD = '''LOCAL = os.environ.get("LOCALAPPDATA") or os.path.join(HOME, "AppData", "Local")
 ROAMING = os.environ.get("APPDATA") or os.path.join(HOME, "AppData", "Roaming")
 TUNER_DIR = os.path.join(LOCAL, "SammichTuner")
@@ -327,7 +348,7 @@ else:
 # (name, old, new) - each old must occur exactly once
 PATCHES = [
     ("Linux-Schicht + Pfade", 'IS_WIN = os.name == "nt"\nHOME = os.path.expanduser("~")\n' + PATHS_OLD,
-     'IS_WIN = os.name == "nt"\nHOME = os.path.expanduser("~")\n' + LINUX_LAYER + PATHS_NEW),
+     'IS_WIN = os.name == "nt"\nHOME = os.path.expanduser("~")\n' + LINUX_LAYER + FIX_LAYER + PATHS_NEW),
     ("dataDir aus Launcher-Config", 'dd = (cfg.get("paths") or {}).get("dataDir")',
      'dd = winpath((cfg.get("paths") or {}).get("dataDir"))'),
     ("larpExe aus Launcher-Config", 'exe = (cfg.get("paths") or {}).get("larpExe")',
@@ -389,6 +410,56 @@ PATCHES = [
     for base in (os.environ.get("ProgramFiles(x86)")'''),
     ("App-Fenster Wayland", '''"--disable-extensions"], stdin=subprocess.DEVNULL''',
      '''"--disable-extensions"] + ([] if IS_WIN else ["--ozone-platform-hint=auto"]), stdin=subprocess.DEVNULL'''),
+("Sitzungsende (Log)", """        cur["lines"] += 1
+        m = re.match(r"^\\[launcher\\] (.+?) (finished|ended with exit code (.*))$", line)
+        if m:
+            cur["finished"] = True
+            cur["exit"] = m.group(3)
+            continue
+""", """        cur["lines"] += 1
+        if cur["finished"] and line.startswith("[launcher] "):
+            continue                      # a hint the launcher adds after its diagnosis
+        e = launcher_end(line, cur.get("out"))
+        if e:
+            cur["finished"] = True
+            cur["exit"], cur["diag"] = e
+            continue
+        if not line.startswith("[launcher]"):
+            cur["out"] = True
+"""),
+    ("Sitzungsende (live)", """        s["lines"] += 1
+        m = re.match(r"^\\[launcher\\] Play (finished|ended with exit code (.*))$", line)
+        if m:
+            s["ended"], s["exit"] = True, m.group(2)
+            self.ended_events.append(dict(start=s["start"], exit=s["exit"]))
+            return
+""", """        s["lines"] += 1
+        if s["ended"] and line.startswith("[launcher] "):
+            return
+        e = launcher_end(line, s.get("out"))
+        if e:
+            s["ended"], s["exit"] = True, e[0]
+            s["diag"] = e[1]
+            self.ended_events.append(dict(start=s["start"], exit=s["exit"], diag=e[1]))
+            return
+        if not line.startswith("[launcher]"):
+            s["out"] = True
+"""),
+    ("Absturzgrund vom Launcher", """        why = crash[0]["why"] if crash and crash[0].get("why") else ("exit " + run["exit"] if bad_exit else
+                                                                      "the session ended without a clean close")
+""", """        why = run.get("diag") or (crash[0]["why"] if crash and crash[0].get("why") else ("exit " + run["exit"] if bad_exit else
+                                                                      "the session ended without a clean close"))
+"""),
+    ("Launcher-Diagnose in Crash-Liste", """        for run in runs:  # launcher-level failures go in the same list
+            for e in run["errors"]:
+""", """        for run in runs:  # launcher-level failures go in the same list
+            if run.get("diag"):
+                ex = str(run.get("exit") or "")
+                crashes.append(dict(time=int(run.get("end") or run.get("start") or 0), pid=None,
+                                    code=ex.lower() if ex.startswith("0x") else None, inner=None, said=[],
+                                    why=run["diag"], kind="crash", file="launcher.log"))
+            for e in run["errors"]:
+"""),
 ]
 # Regex patches: the self-updater would replace the port with the Windows original, so it is switched off.
 RX_PATCHES = [
