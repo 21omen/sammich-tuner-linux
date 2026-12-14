@@ -1,0 +1,4 @@
+upstream/
+sammich_tuner_linux.py
+sammich_tuner_linux.py.tmp
+__pycache__/
